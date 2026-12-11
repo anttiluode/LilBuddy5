@@ -1,0 +1,7 @@
+state/
+state_*/
+__pycache__/
+*.pyc
+*.pack.pt
+state_measure/
+results/
