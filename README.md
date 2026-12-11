@@ -1,6 +1,6 @@
 # LilBuddy5
 
-Run `pip install -r requirements.txt` and `python lilbuddy.py`, then open the local page. **Look once** captures a single centre crop. **Allow LilBuddy to look** lets Qwen choose the look action while the local tab is open. Each winning vote requests one frame; another vote becomes eligible after 60 seconds. Unchecking revokes permission, and a disconnected tab's lease expires after 15 seconds. The browser camera closes after capture. The first look downloads DeiT-Small and calibrates on CPU. Frames are discarded; diagnostic words and generated thoughts can persist. Camera access is disabled on public and LAN-bound servers.
+Run `pip install -r requirements.txt` and `python lilbuddy.py`, then open the local page. **Look once** captures a single centre crop. **Allow LilBuddy to look** lets Qwen choose the look action while the local tab is open. A generated /look requests one frame while permission is active. Unchecking revokes permission, and a disconnected tab's lease expires after 15 seconds. The browser camera closes after capture. The first look downloads DeiT-Small and calibrates on CPU. Frames are discarded; diagnostic words and generated thoughts can persist. Camera access is disabled on public and LAN-bound servers.
 
 ## What enters Qwen
 
@@ -10,11 +10,11 @@ This prototype estimates its Jacobians on the first frame of the session. Subseq
 
 ## Clock
 
-After an autonomous clock win, the clock is excluded from the vote for 60 seconds of monotonic time. The manual clock button remains available. Vote shares during the cooldown are normalized over the available actions. The brake threshold and notebook window retain their LilBuddy4 defaults.
+In live mode Qwen can write /clock, /news, /look or /peer QUESTION on a separate line in a thought or chat. The host intercepts the command, displays the outcome and enforces a separate 60-second cooldown for each generated action. The manual clock button remains available. The brake threshold and notebook window retain their LilBuddy4 defaults.
 
 ## Inherited LilBuddy4 features
 
-A frozen Qwen3-1.7B with the LilBuddy3 J-lens pack, notebook, chat and gist brake. After writing each thought Qwen votes on keeping it, telling, asking, recalling a memory, checking the clock, consulting a peer, or reading news. No virtual day. Start Ollama locally if you want peer replies.
+A frozen Qwen3-1.7B with the LilBuddy3 J-lens pack, notebook, chat and gist brake. After writing each thought Qwen votes on keeping it, telling, asking or recalling a memory when it has not already issued a tool call. No virtual day. Start Ollama locally if you want peer replies.
 
     pip install -r requirements.txt
     python lilbuddy.py

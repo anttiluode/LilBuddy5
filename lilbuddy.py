@@ -60,6 +60,7 @@ def main():
         brain = load(a.pack, a.device, a.dtype)
     cfg = Config()
     cfg.senses = ("recall",) if a.research or a.smoke else ("recall", "clock", "ask_peer", "news")
+    cfg.direct_tools = not (a.research or a.smoke)
     cfg.user = a.user
     cfg.brake = not a.no_brake
     if a.smoke:

@@ -2,6 +2,7 @@
 vector is added at the steer layer to every position the model writes from (the prefix is run without its last
 token, then every generated token comes out of a pushed position)."""
 import torch
+from .commands import command
 
 from .qwen import fwd, resid_module, out_tensor, replace_out
 
@@ -9,7 +10,7 @@ from .qwen import fwd, resid_module, out_tensor, replace_out
 @torch.no_grad()
 def generate(brain, ids, n, vec=None, gain=0.0, temp=0.8, top_p=0.92, rep_penalty=1.1, stop=None, on_token=None,
              should_stop=None, no_repeat=0, block=None, bad=None, min_tokens=0, info=None, ban_seqs=None,
-             line_start_bad=None, after_bad=None):
+             line_start_bad=None, after_bad=None, commands=False):
     """Up to n new tokens after ids. vec (d,) unit push at the steer layer, gain x mean |h|. temp 0 = greedy.
     on_token(token, gain) is called for each token; should_stop() is checked before each token (interruption).
     no_repeat = k: no k-token sequence that already occurs in `block` (token ids, e.g. its own notebook) or in what
@@ -108,11 +109,22 @@ def generate(brain, ids, n, vec=None, gain=0.0, temp=0.8, top_p=0.92, rep_penalt
                 if len(hist) >= k - 1:
                     seen_ng.setdefault(tuple(hist[-(k - 1):]), set()).add(t)
                 hist.append(t)
+            if commands:
+                authored = brain.tok.decode(out)
+                call = command(authored)
+                if call:
+                    info["command"] = call[:2]
+                    out = brain.tok.encode(authored[:call[2]], add_special_tokens=False)
+                    break
             if on_token is not None:
                 on_token(t, float(gain if st["push"] is not None else 0.0))
             cur = torch.tensor([[t]], device=dev)
     finally:
         hk.remove()
+    if commands and "command" not in info and out:
+        call = command(brain.tok.decode(out), final=True)
+        if call and (call[0] != "ask_peer" or info.get("stopped") or call[1].endswith("?")):
+            info["command"] = call[:2]
     return out
 
 

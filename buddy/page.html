@@ -217,7 +217,7 @@ function pillClass(s) {
 }
 let lastState = null;
 const f2 = v => v == null ? "–" : v.toFixed(2);
-const actTxt = th => th.act ? (th.eye_words ? " | eye vector: "+th.eye_words.join(", ") : "") + " | vote " + Object.entries(th.act).map(([k,v]) => k+" "+f2(v)).join(" · ") +
+const actTxt = th => th.command ? " | command "+th.command+" · "+th.command_result : th.act ? (th.eye_words ? " | eye vector: "+th.eye_words.join(", ") : "") + " | vote " + Object.entries(th.act).map(([k,v]) => k+" "+f2(v)).join(" · ") +
   (th.observation ? " | "+th.observation.source+" "+(th.observation.value || th.observation.status) : "") : "";
 const asText = {
   thoughts(st) {

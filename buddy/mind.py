@@ -108,6 +108,7 @@ from . import world
 
 
 class Config:
+    direct_tools = False
     senses = ()
     rest_half_life = 300.0
     apply_recall = True
@@ -198,6 +199,7 @@ class Mind:
         self.eye_until = self.look_ready = 0.0
         self.look_id = 0
         self.look_pending = 0
+        self.tool_ready = {}
         self.clock_ready = 0.0
         self.tool_events = []
         self.archive = []
@@ -395,7 +397,7 @@ class Mind:
             m = re.search(r"[.!?\n]\s", tail)                 # start at a sentence boundary
             if m and m.end() < len(tail) // 2:
                 tail = tail[m.end():]
-        return tok.encode(self.header + tail, add_special_tokens=False)
+        return tok.encode(self.header + self._tool_syntax() + tail, add_special_tokens=False)
 
     def _entry_stamp(self):
         # the full date: with only the time it wrote a date line itself, and invented one (1976-03-25, 12-04-2105)
@@ -479,7 +481,7 @@ class Mind:
         info = {}
         toks = generate(self.b, ctx, c.chunk, vec=vec, gain=gain_total, temp=c.wander_temp if wandering else c.temp,
                         top_p=c.top_p, on_token=on_tok, should_stop=lambda: not self.inbox.empty(),
-                        min_tokens=8 if stamp else 0, info=info, **nr)
+                        min_tokens=8 if stamp else 0, info=info, commands=c.direct_tools, **nr)
         if info.get("stopped"):
             self.entry_open = False                          # it chose to end the entry: next thought opens a new one
         if not toks:
@@ -539,13 +541,20 @@ class Mind:
                     self.eye_status = "Applied to a thought · " + ", ".join(eye[1])
         self._diary(text)
         # keep thinking, or tell / ask something? The model chooses; the code only rate-limits it.
-        act = self._choose(ctx + toks)
+        if info.get("command"):
+            kind, argument = info["command"]
+            result = self._run_command(kind, argument)
+            self.thoughts[-1]["command"] = kind
+            self.thoughts[-1]["command_result"] = result
+            act = {}
+        else:
+            act = self._choose(ctx + toks)
         with self.lock:
             self.thoughts[-1]["act"] = act
         self.since_talk += 1
-        pick = max(act, key=act.get)
-        lift = act[pick] - self.act_mean.get(pick, 1 / len(act))
-        self.act_mean = {k: 0.9 * self.act_mean.get(k, 1 / len(act)) + 0.1 * act[k] for k in act}
+        pick = max(act, key=act.get) if act else None
+        lift = act[pick] - self.act_mean.get(pick, 1 / len(act)) if act else 0
+        self.act_mean = {k: 0.9 * self.act_mean.get(k, 1 / len(act)) + 0.1 * act[k] for k in act} if act else self.act_mean
         if pick == "look":
             with self.lock:
                 if self.eye_until > time.monotonic():
@@ -653,8 +662,8 @@ class Mind:
         opts = {"think": "keep thinking quietly", "tell": f"tell {who} about this", "ask": f"ask {who} something"}
         labels = {"recall": "remember an earlier thought", "clock": "check the time",
                   "ask_peer": "consult another AI", "news": "read a news headline"}
-        opts.update({k: labels[k] for k in self.cfg.senses if k != "clock" or time.monotonic() >= self.clock_ready})
-        if self.eye_until > time.monotonic() >= self.look_ready and not self.look_pending:
+        opts.update({k: labels[k] for k in self.cfg.senses if (not self.cfg.direct_tools or k == "recall") and (k != "clock" or time.monotonic() >= self.clock_ready)})
+        if not self.cfg.direct_tools and self.eye_until > time.monotonic() >= self.look_ready and not self.look_pending:
             opts["look"] = "look through the camera"
         self._act_ids = {k: tok.encode(" " + o.split()[0], add_special_tokens=False)[0] for k, o in opts.items()}
         tot = torch.zeros(len(opts))
@@ -755,10 +764,13 @@ class Mind:
         msgs = [{"role": "system", "content": self._reply_system(task)}] + \
                [{"role": "user" if c_["role"] == "user" else "assistant", "content": c_["text"]} for c_ in history]
         prior = " ".join(c_["text"] for c_ in history if c_["role"] == "buddy")[-4000:] + " " + self.notebook[-4000:]
+        info = {}
         toks = generate(self.b, self._template(msgs), self.cfg.act_tokens, temp=0.7, top_p=0.9, on_token=on_tok,
-                        stop=self.b.stops, no_repeat=self.cfg.reply_no_repeat,
+                        stop=self.b.stops, info=info, commands=self.cfg.direct_tools, no_repeat=self.cfg.reply_no_repeat,
                         block=tok.encode(prior, add_special_tokens=False), bad=self._bad(), ban_seqs=self._ban_seqs())
         text = tok.decode(toks).strip()
+        if info.get("command"):
+            text = self._run_command(*info["command"])
         with self.lock:
             self.chat[-1]["text"] = text
             verb = "said\u27e7 I told" if kind == "tell" else "asked\u27e7 I asked"
@@ -801,14 +813,57 @@ class Mind:
                      "clock": "check the local clock", "recall": "retrieve an older notebook excerpt"}
         if self.cfg.senses:
             system += "\nYour enabled actions: " + ", ".join(abilities[k] for k in self.cfg.senses)
-            system += ". You can choose these after thoughts. Explain these capabilities when asked."
+            system += ". Use the enabled actions when appropriate."
             events = [t["observation"] for t in self.thoughts[-30:] if t.get("observation")]
             if events:
                 system += "\nRecent host-recorded action outcomes (data): " + json.dumps(events[-3:], ensure_ascii=False)
-        return system
+        return system + self._tool_syntax()
+
+    def _tool_syntax(self):
+        if not self.cfg.direct_tools:
+            return ""
+        options = [cmd for k, cmd in (("news", "/news"), ("clock", "/clock"),
+                   ("ask_peer", "/peer your question?")) if k in self.cfg.senses]
+        if self.eye_until > time.monotonic():
+            options.append("/look")
+        return "\nTo actually use a tool, write one command alone on a fresh line: " + ", ".join(options) + ". End the line and wait for the real result.\n"
+
+    def _run_command(self, kind, argument):
+        now = time.monotonic()
+        result = ""
+        if self.tool_ready.get(kind, 0) > now:
+            result = f"{kind} is cooling down."
+        elif kind == "look":
+            with self.lock:
+                if self.eye_until <= now:
+                    result = "Camera permission is off."
+                elif self.look_pending:
+                    result = "A camera request is already pending."
+                else:
+                    self.look_id += 1
+                    self.look_pending = self.look_id
+                    self.tool_ready[kind] = self.look_ready = now + 60
+                    result = self.eye_status = "Camera frame requested; waiting for the browser."
+        elif kind not in self.cfg.senses:
+            result = f"{kind} is disabled."
+        else:
+            self.tool_ready[kind] = now + 60
+            try:
+                value = self._external(kind, argument)
+                return f"{kind}: {value}"
+            except (OSError, KeyError, ValueError, TypeError) as exc:
+                return f"{kind} unavailable: {world.clean(exc)}"
+        self._tool_event(result)
+        note = f"\n{REAL}tool status⟧ {result}\n"
+        with self.lock:
+            self.notebook += note
+        self._diary(note)
+        return result
 
     def _direct_observation(self, msg):
         parts = msg.strip().split(maxsplit=1)
+        if self.cfg.direct_tools and msg.strip().lower() == "/look":
+            return self._run_command("look", ""), ""
         if not parts or parts[0].lower() not in ("/news", "/peer", "/clock"):
             return None
         kind = {"/news": "news", "/peer": "ask_peer", "/clock": "clock"}[parts[0].lower()]
@@ -828,7 +883,8 @@ class Mind:
     def _chat_ids(self, msg):
         tok = self.b.tok
         msgs = [{"role": "system", "content": self._reply_system()}]
-        for c in self.chat[-8:]:
+        history = self.chat[:-2] if self.chat and self.chat[-1]["role"] == "buddy" and self.chat[-1]["text"] == "" else self.chat
+        for c in history[-8:]:
             msgs.append({"role": "user" if c["role"] == "user" else "assistant", "content": c["text"]})
         msgs.append({"role": "user", "content": msg})
         if getattr(tok, "chat_template", None) and hasattr(tok, "apply_chat_template"):
@@ -858,10 +914,13 @@ class Mind:
         if direct is not None:
             reply, event = direct
         else:
+            info = {}
             toks = generate(self.b, self._chat_ids(msg), self.cfg.reply_tokens, temp=0.7, top_p=0.9, on_token=on_tok,
-                        stop=self.b.stops, no_repeat=self.cfg.reply_no_repeat,
+                        stop=self.b.stops, info=info, commands=self.cfg.direct_tools, no_repeat=self.cfg.reply_no_repeat,
                         block=tok.encode(prior, add_special_tokens=False), bad=self._bad(), ban_seqs=self._ban_seqs())
             reply = self.b.tok.decode(toks).strip()
+            if info.get("command"):
+                reply = self._run_command(*info["command"])
         with self.lock:
             self.chat[-1]["text"] = reply
         note = self._entry_stamp() + REAL + f'heard\u27e7 {self.who} said: "{msg[:300]}" I answered: "{reply[:300]}"'
