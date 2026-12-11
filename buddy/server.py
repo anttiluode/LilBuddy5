@@ -49,12 +49,34 @@ def make_handler(mind, public=False):
 
         def do_POST(self):
             n = int(self.headers.get("Content-Length", 0) or 0)
-            if self.path == "/see":
+            if self.path in ("/see", "/camera"):
                 host = self.headers.get("Host", "")
                 if (public or self.server.server_address[0] != "127.0.0.1" or
                         host.split(":")[0] not in ("127.0.0.1", "localhost") or
                         self.headers.get("Origin") != "http://" + host):
                     return self._send(403, '{"error":"Camera input is local only"}')
+                owner = self.headers.get("X-Camera-Tab", "")[:80]
+                if self.path == "/camera":
+                    if not owner or n != 0:
+                        return self._send(400, "{}")
+                    now = time.monotonic()
+                    with mind.lock:
+                        if mind.eye_until <= now:
+                            mind.look_pending = 0
+                            mind.eye_owner = ""
+                        if self.headers.get("X-Allow-Look") == "yes":
+                            if mind.eye_owner and mind.eye_owner != owner:
+                                return self._send(409, '{"error":"Camera belongs to another tab"}')
+                            mind.eye_owner, mind.eye_until = owner, now + 15
+                        elif mind.eye_owner == owner:
+                            mind.eye_owner, mind.eye_until, mind.look_pending = "", 0, 0
+                        return self._send(200, json.dumps({"request": mind.look_pending if mind.eye_owner == owner else 0}))
+                request_id = self.headers.get("X-Look-Request")
+                def allowed():
+                    return (owner == mind.eye_owner and mind.eye_until > time.monotonic()
+                            and mind.look_pending and str(mind.look_pending) == request_id)
+                if request_id and not allowed():
+                    return self._send(409, '{"error":"Look permission expired"}')
                 if self.headers.get("Content-Type") != "image/jpeg" or not 0 < n <= 120000:
                     return self._send(400, '{"error":"Expected a small JPEG"}')
                 if not eye_lock.acquire(False):
@@ -63,12 +85,16 @@ def make_handler(mind, public=False):
                     from .eyes import Eyes, decode
                     image = decode(self.rfile.read(n))
                     if mind.eye_encoder is None:
-                        mind.eye_status = "Loading CLIP and fitting visual anchors on CPU"
+                        mind.eye_status = "Loading supervised DeiT and fitting patch Jacobians on CPU"
                         mind.say("[eyes] " + mind.eye_status)
                         mind.eye_encoder = Eyes(mind.b.reader)
                     vector = mind.eye_encoder.encode(image)
                     words = mind._words((mind.b.mu + vector.to(mind.b.dev))[None].float(), 6)
                     with mind.lock:
+                        if request_id and not allowed():
+                            return self._send(409, '{"error":"Look cancelled"}')
+                        if request_id:
+                            mind.look_pending = 0
                         mind.eye_pending = (vector, words)
                         mind.eye_status = "Queued for next thought · " + ", ".join(words)
                     return self._send(200, json.dumps({"words": words}))

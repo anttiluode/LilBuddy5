@@ -194,6 +194,10 @@ class Mind:
         self.eye_pending = None
         self.eye_status = "Camera off"
         self.eye_encoder = None
+        self.eye_owner = ""
+        self.eye_until = self.look_ready = 0.0
+        self.look_id = 0
+        self.look_pending = 0
         self.clock_ready = 0.0
         self.tool_events = []
         self.archive = []
@@ -542,6 +546,13 @@ class Mind:
         pick = max(act, key=act.get)
         lift = act[pick] - self.act_mean.get(pick, 1 / len(act))
         self.act_mean = {k: 0.9 * self.act_mean.get(k, 1 / len(act)) + 0.1 * act[k] for k in act}
+        if pick == "look":
+            with self.lock:
+                if self.eye_until > time.monotonic():
+                    self.look_id += 1
+                    self.look_pending = self.look_id
+                    self.look_ready = time.monotonic() + 60
+                    self.eye_status = "LilBuddy requested a camera look"
         if pick == "clock":
             self.clock_ready = time.monotonic() + 60
         if pick in c.senses:
@@ -643,6 +654,8 @@ class Mind:
         labels = {"recall": "remember an earlier thought", "clock": "check the time",
                   "ask_peer": "consult another AI", "news": "read a news headline"}
         opts.update({k: labels[k] for k in self.cfg.senses if k != "clock" or time.monotonic() >= self.clock_ready})
+        if self.eye_until > time.monotonic() >= self.look_ready and not self.look_pending:
+            opts["look"] = "look through the camera"
         self._act_ids = {k: tok.encode(" " + o.split()[0], add_special_tokens=False)[0] for k, o in opts.items()}
         tot = torch.zeros(len(opts))
         for order in (list(opts), list(reversed(opts))):

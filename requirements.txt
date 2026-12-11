@@ -1,5 +1,5 @@
 torch
-transformers>=4.51
+transformers>=4.51,<5
 huggingface_hub
 
 pillow

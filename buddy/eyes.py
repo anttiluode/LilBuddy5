@@ -1,18 +1,9 @@
-"""One-frame CLIP to Qwen alignment using named text anchors."""
+"""Map intermediate supervised ImageNet patch states to Qwen using classifier Jacobians."""
 import io
 import torch
 from torch.nn.functional import normalize
 
-MODEL = "openai/clip-vit-base-patch32"
-ANCHORS = """person child man woman hand face eye hair shirt coat hat shoe glasses
-dog cat horse cow sheep bird duck fish lion tiger bear rabbit elephant monkey
-house window door wall floor roof room kitchen garden tree leaf flower grass
-forest mountain river lake sea cloud sky snow sun moon beach stone sand field
-car bicycle bus train plane boat road bridge wheel chair table sofa bed desk
-lamp keyboard mouse screen computer phone camera radio book paper pencil clock
-bottle cup mug bowl plate spoon fork knife bread apple banana orange cheese
-guitar piano drum violin ball bag box towel mirror key hammer brush
-dark bright red green blue black white yellow brown round long tall narrow""".split()
+MODEL = "facebook/deit-small-patch16-224"
 
 
 def fit(source, target):
@@ -28,22 +19,61 @@ def fit(source, target):
 
 class Eyes:
     def __init__(self, reader):
-        from transformers import CLIPModel, CLIPProcessor
-        self.model = CLIPModel.from_pretrained(MODEL).eval()
-        self.processor = CLIPProcessor.from_pretrained(MODEL)
-        words = [w for w in ANCHORS if w in reader.index]
-        if len(words) < 12:
-            raise ValueError("Vision requires the full Qwen lens pack.")
-        with torch.inference_mode():
-            inputs = self.processor(text=["a photo of " + w for w in words], padding=True, return_tensors="pt")
-            src = self.model.text_projection(self.model.text_model(**inputs).pooler_output)
-            self.center, self.left, self.right = fit(src, reader.V[[reader.index[w] for w in words]].cpu())
+        from transformers import AutoImageProcessor, ViTForImageClassification
+        self.model = ViTForImageClassification.from_pretrained(MODEL, attn_implementation="eager").eval()
+        self.model.requires_grad_(False)
+        self.processor = AutoImageProcessor.from_pretrained(MODEL, use_fast=False)
+        self.layer = round(.73 * self.model.config.num_hidden_layers)
+        pairs = {}
+        for idx, aliases in self.model.config.id2label.items():
+            for word in aliases.lower().split(","):
+                word = word.strip()
+                if word.isalpha() and word in reader.index and word not in pairs:
+                    pairs[word] = int(idx)
+                    break
+        if len(pairs) < 12:
+            raise ValueError("Too few shared ImageNet and Qwen anchors; load the full lens pack.")
+        self.class_ids = list(pairs.values())
+        self.target = reader.V[[reader.index[w] for w in pairs]].float().cpu()
+        self.left = None
 
-    @torch.inference_mode()
+    @torch.no_grad()
+    def states(self, pixels):
+        vit = self.model.vit
+        h = vit.embeddings(pixels)
+        for block in vit.encoder.layer[:self.layer]:
+            h = block(h)
+            if isinstance(h, tuple):
+                h = h[0]
+        return h
+
+    @torch.enable_grad()
+    def calibrate(self, h):
+        # A common additive perturbation across patch slots yields the summed
+        # patch Jacobian. Leave CLS untouched; read its final classifier logits.
+        delta = torch.zeros(h.shape[-1], requires_grad=True)
+        z = torch.cat((h[:, :1], h[:, 1:] + delta), dim=1)
+        for block in self.model.vit.encoder.layer[self.layer:]:
+            z = block(z)
+            if isinstance(z, tuple):
+                z = z[0]
+        scores = self.model.classifier(self.model.vit.layernorm(z)[:, 0])[0, self.class_ids]
+        grads = []
+        for batch in scores.split(8):
+            rows = torch.autograd.grad(batch, delta, torch.eye(len(batch)),
+                                       is_grads_batched=True, retain_graph=True)[0]
+            grads.append(rows.detach())
+        _, self.left, self.right = fit(torch.cat(grads), self.target)
+        print(f"[eyes] fitted {len(scores)} class Jacobians at block {self.layer}", flush=True)
+
     def encode(self, image):
         pixels = self.processor(images=image, return_tensors="pt").pixel_values
-        h = self.model.visual_projection(self.model.vision_model(pixel_values=pixels).pooler_output)
-        return normalize(((normalize(h) - self.center) @ self.left) @ self.right)[0]
+        h = self.states(pixels)
+        if self.left is None:
+            self.calibrate(h)
+            self.baseline = self.states(torch.zeros_like(pixels))[:, 1:].mean(1)
+        patch = h[:, 1:].mean(1) - self.baseline
+        return normalize((patch @ self.left) @ self.right)[0]
 
 
 def decode(data):

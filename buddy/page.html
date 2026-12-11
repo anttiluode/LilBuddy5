@@ -143,8 +143,8 @@ button:hover { filter: brightness(1.05); }
     <div class="card">
       <h2>Private thoughts <button class="copy" data-copy="thoughts" title="Copy the thoughts shown (with imagined futures if shown)">copy</button></h2>
       <div id="eyePanel" hidden><h3>Vector eyes</h3>
-      <p>Look once sends one camera frame to your local server. The camera then closes. CLIP maps the image into Qwen’s steering space. The words below are lens guesses; the resulting thought is saved. Camera frames are discarded.</p>
-      <button id="look">Look once</button> <span id="eyeRequest" role="status"></span><div id="eyeStatus"></div></div>
+      <p>Look once sends one camera frame to your local server. The camera then closes. A supervised ImageNet vision transformer maps the patch vector into Qwen’s steering space. The words below are lens guesses; the resulting thought is saved. Camera frames are discarded.</p>
+      <label><input id="allowLook" type="checkbox" autocomplete="off"> Allow LilBuddy to look while this tab is open</label> <button id="look">Look once</button> <span id="eyeRequest" role="status"></span><div id="eyeStatus"></div></div>
       <div id="stream"></div>
       <h3>Notebook tool activity</h3><div id="toolEvents" role="log" style="white-space:pre-wrap;max-height:14rem;overflow:auto">No requests yet.</div>
       <div class="legend"><span class="sw"></span> shading = written under a push</div>
@@ -266,13 +266,38 @@ document.querySelectorAll("button.copy").forEach(b => b.onclick = async () => {
   const old = b.textContent; b.textContent = ok ? "copied" : "failed"; b.classList.toggle("done", ok);
   setTimeout(() => { b.textContent = old; b.classList.remove("done"); }, 1200);
 });
-$("look").onclick = async () => {
+const tabKey = globalThis.crypto?.randomUUID?.() || "", allowLook = $("allowLook");
+allowLook.checked = false;
+let epoch = 0, lastLook = 0, pollingEye = false;
+async function cameraLease(enable) {
+  const res = await fetch("/camera", {method:"POST", headers:{"X-Camera-Tab":tabKey,"X-Allow-Look":enable?"yes":"no"}});
+  if (!res.ok) throw Error((await res.json()).error || "Camera permission failed");
+  return (await res.json()).request;
+}
+async function pollEye() {
+  if (pollingEye || !allowLook.checked) return;
+  pollingEye=true;
+  try {
+    const id=await cameraLease(true);
+    if (allowLook.checked && id && id!==lastLook && !$("look").disabled) {
+      lastLook=id; captureEye(id);
+    }
+  } catch(e) { allowLook.checked=false; epoch++; $("eyeRequest").textContent=e.message; }
+  finally { pollingEye=false; }
+}
+allowLook.onchange=()=>{ epoch++; if(allowLook.checked) pollEye(); else cameraLease(false).catch(()=>{}); };
+window.addEventListener("pagehide",()=>{allowLook.checked=false; epoch++;});
+setInterval(pollEye,3000);
+$("look").onclick=()=>captureEye(0);
+async function captureEye(id) {
+  const generation=epoch, permitted=()=>!id || (allowLook.checked && generation===epoch);
   const button = $("look"), msg = $("eyeRequest");
   button.disabled = true;
   let stream;
   try {
     msg.textContent = "Requesting camera…";
     stream = await navigator.mediaDevices.getUserMedia({video:true, audio:false});
+    if (!permitted()) return;
     const video = document.createElement("video"); video.muted=true; video.srcObject=stream;
     await video.play();
     const canvas=document.createElement("canvas"); canvas.width=canvas.height=224;
@@ -281,10 +306,13 @@ $("look").onclick = async () => {
     stream.getTracks().forEach(t=>t.stop());
     msg.textContent="Camera closed. Processing one frame…";
     const jpeg=await new Promise(resolve=>canvas.toBlob(resolve,"image/jpeg",0.85));
-    const r=await fetch("/see",{method:"POST",headers:{"Content-Type":"image/jpeg"},body:jpeg});
+    if (!permitted()) return;
+    const headers={"Content-Type":"image/jpeg"};
+    if(id) { headers["X-Look-Request"]=String(id); headers["X-Camera-Tab"]=tabKey; }
+    const r=await fetch("/see",{method:"POST",headers,body:jpeg});
     const data=await r.json(); if (!r.ok) throw Error(data.error);
     msg.textContent="Frame received.";
-  } catch(e) { msg.textContent=e.message; }
+  } catch(e) { msg.textContent=e.message; if(id){allowLook.checked=false;epoch++;cameraLease(false).catch(()=>{});} }
   finally { if(stream) stream.getTracks().forEach(t=>t.stop()); button.disabled=false; }
 };
 function render(st) {

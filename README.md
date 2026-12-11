@@ -1,10 +1,12 @@
 # LilBuddy5
 
-Run `pip install -r requirements.txt` and `python lilbuddy.py`, then open the local page. **Look once** asks for camera permission, captures a single centre crop and closes the camera before processing. The first look downloads OpenAI CLIP ViT-B/32 and fits the bridge on CPU. No frame or image embedding is written to disk by the eyes code. The resulting notebook text and lens words can persist. Public or LAN-bound servers disable the camera endpoint.
+Run `pip install -r requirements.txt` and `python lilbuddy.py`, then open the local page. **Look once** captures a single centre crop. **Allow LilBuddy to look** lets Qwen choose the look action while the local tab is open. Each winning vote requests one frame; another vote becomes eligible after 60 seconds. Unchecking revokes permission, and a disconnected tab's lease expires after 15 seconds. The browser camera closes after capture. The first look downloads DeiT-Small and calibrates on CPU. Frames are discarded; diagnostic words and generated thoughts can persist. Camera access is disabled on public and LAN-bound servers.
 
 ## What enters Qwen
 
-A frozen CLIP encoder embeds the photo. At first use, paired CLIP text embeddings (“a photo of …”) and matching words from the Qwen J-lens pack fit a centred, reduced-rank orthogonal map. The image embedding passes through this map into layer-15 coordinates, then through LilBuddy’s existing R into the layer-9 later channel. The next private generation receives a 0.15-strength push alongside the frame and fatigue signals. A newer pending frame replaces an older one. The UI shows the mapped direction’s nearest lens words as diagnostics; no captions or class names are appended to Qwen’s prompt. This is a language-supervised prototype. Recognition accuracy and behavioural steering on held-out objects are unmeasured.
+This is an experimental adaptation of the supervised ImageNet J-space approach. The frozen facebook/deit-small-patch16-224 classifier processes the frame without a text tower. At block 9 of 12, we differentiate each matched class logit with respect to a common perturbation across the non-CLS patch slots. Class aliases shared with the Qwen lens pack pair these gradient directions with Qwen word directions for a reduced-rank orthogonal Procrustes fit. Names serve only as calibration correspondences.
+
+This prototype estimates its Jacobians on the first frame of the session. Subsequent looks reuse that map. The live signal is the mean block-9 patch state minus the same state on a neutral reference image. It passes through the fitted map, then the existing Qwen layer-15 to layer-9 rotation. The next private generation receives a 0.15-strength push alongside the frame and fatigue signals. Diagnostic words are displayed separately. The fit depends on the calibration scene; held-out object recognition and steering efficacy have yet to be established.
 
 ## Clock
 
